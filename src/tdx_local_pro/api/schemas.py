@@ -107,6 +107,15 @@ class HealthResponse(BaseModel):
     database_path: str
 
 
+class PaginationInfo(BaseModel):
+    page: int
+    page_size: int
+    total: int
+    total_pages: int
+    has_next: bool
+    has_prev: bool
+
+
 class SyncResponse(BaseModel):
     imported_codes: int
     total_codes: int

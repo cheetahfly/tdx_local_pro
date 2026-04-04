@@ -29,7 +29,10 @@ class AdjustmentCalculator:
         relevant_xdxr = [x for x in self.xdxr_list if x.date <= target_date]
 
         if not relevant_xdxr:
-            factor = 1.0
+            if adj_type == AdjustmentType.FORWARD:
+                factor = latest_factor / 1.0
+            else:
+                factor = 1.0
         elif adj_type == AdjustmentType.FORWARD:
             current_factor = relevant_xdxr[-1].复权因子 if relevant_xdxr else 1.0
             factor = latest_factor / current_factor if current_factor != 0 else 1.0

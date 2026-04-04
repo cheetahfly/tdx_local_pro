@@ -2,7 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, date
 from pathlib import Path
-from typing import List, Optional, Iterator, Generator
+from typing import List, Optional, Iterator, Generator, Dict, Any
 import logging
 
 from ..reader.models import DayBar, MinuteBar, Quote, Security, ProductType, XdxrInfo, AdjustmentType
@@ -102,21 +102,6 @@ class Database:
                 """)
 
                 cursor.execute("""
-                    CREATE INDEX IF NOT EXISTS idx_daily_security_date
-                    ON daily_bars(security_id, trade_date)
-                """)
-
-                cursor.execute("""
-                    CREATE INDEX IF NOT EXISTS idx_minute_security_datetime
-                    ON minute_bars(security_id, trade_date, trade_time)
-                """)
-
-                cursor.execute("""
-                    CREATE INDEX IF NOT EXISTS idx_securities_market_type
-                    ON securities(market, product_type)
-                """)
-
-                cursor.execute("""
                     CREATE TABLE IF NOT EXISTS xdxr_info (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         security_id INTEGER NOT NULL,
@@ -137,9 +122,55 @@ class Database:
                 """)
 
                 cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS xdxr_cache_meta (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        security_id INTEGER NOT NULL,
+                        source TEXT DEFAULT 'network',
+                        last_updated TEXT DEFAULT CURRENT_TIMESTAMP,
+                        record_count INTEGER DEFAULT 0,
+                        FOREIGN KEY (security_id) REFERENCES securities(id),
+                        UNIQUE(security_id)
+                    )
+                """)
+
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS data_validation_log (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        security_id INTEGER NOT NULL,
+                        validation_type TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        details TEXT,
+                        validated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (security_id) REFERENCES securities(id)
+                    )
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_daily_security_date
+                    ON daily_bars(security_id, trade_date)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_minute_security_datetime
+                    ON minute_bars(security_id, trade_date, trade_time)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_securities_market_type
+                    ON securities(market, product_type)
+                """)
+
+                cursor.execute("""
                     CREATE INDEX IF NOT EXISTS idx_xdxr_security_date
                     ON xdxr_info(security_id, xdxr_date)
                 """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_validation_security_type
+                    ON data_validation_log(security_id, validation_type)
+                """)
+
+                self._migrate_tables(cursor)
 
                 conn.commit()
                 logger.info(f"数据库初始化完成: {self.db_path}")
@@ -147,6 +178,28 @@ class Database:
         except sqlite3.Error as e:
             logger.error(f"数据库初始化失败: {e}")
             raise DatabaseError(f"数据库初始化失败: {e}")
+
+    def _migrate_tables(self, cursor: sqlite3.Cursor) -> None:
+        try:
+            cursor.execute("PRAGMA table_info(daily_bars)")
+            columns = {row[1] for row in cursor.fetchall()}
+
+            if "adjustment_type" not in columns:
+                cursor.execute("ALTER TABLE daily_bars ADD COLUMN adjustment_type TEXT DEFAULT 'NONE'")
+                logger.info("迁移: 添加 adjustment_type 列到 daily_bars")
+
+            if "source" not in columns:
+                cursor.execute("ALTER TABLE xdxr_cache_meta ADD COLUMN source TEXT DEFAULT 'network'")
+                logger.info("迁移: 添加 source 列到 xdxr_cache_meta")
+
+            cursor.execute("PRAGMA table_info(xdxr_cache_meta)")
+            meta_columns = {row[1] for row in cursor.fetchall()}
+            if "record_count" not in meta_columns:
+                cursor.execute("ALTER TABLE xdxr_cache_meta ADD COLUMN record_count INTEGER DEFAULT 0")
+                logger.info("迁移: 添加 record_count 列到 xdxr_cache_meta")
+
+        except sqlite3.Error as e:
+            logger.warning(f"表迁移检查失败: {e}")
 
     def get_or_create_security(
         self,
@@ -243,7 +296,7 @@ class Database:
 
             return securities
 
-    def save_daily_bars(self, code: str, bars: List[DayBar]) -> int:
+    def save_daily_bars(self, code: str, bars: List[DayBar], adjustment_type: str = "NONE") -> int:
         if not bars:
             return 0
 
@@ -257,8 +310,8 @@ class Database:
                 cursor.execute(
                     """
                     INSERT OR REPLACE INTO daily_bars
-                    (security_id, trade_date, open, high, low, close, volume, amount, prev_close)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (security_id, trade_date, open, high, low, close, volume, amount, prev_close, adjustment_type)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                     (
                         security_id,
@@ -270,12 +323,13 @@ class Database:
                         bar.volume,
                         bar.amount,
                         bar.prev_close,
+                        adjustment_type,
                     ),
                 )
                 count += 1
 
             conn.commit()
-            logger.info(f"保存 {code} {count} 条日线数据")
+            logger.info(f"保存 {code} {count} 条日线数据 (adjustment_type={adjustment_type})")
             return count
 
     def get_daily_bars(
@@ -283,6 +337,7 @@ class Database:
         code: str,
         start: Optional[date] = None,
         end: Optional[date] = None,
+        adjustment_type: str = "NONE",
     ) -> List[DayBar]:
         with self.get_conn() as conn:
             cursor = conn.cursor()
@@ -291,9 +346,9 @@ class Database:
                 SELECT d.*, s.code as security_code
                 FROM daily_bars d
                 JOIN securities s ON d.security_id = s.id
-                WHERE s.code = ?
+                WHERE s.code = ? AND d.adjustment_type = ?
             """
-            params = [code]
+            params = [code, adjustment_type]
 
             if start:
                 query += " AND d.trade_date >= ?"
@@ -324,6 +379,89 @@ class Database:
                 )
 
             return bars
+
+    def get_daily_bars_paginated(
+        self,
+        code: str,
+        start: Optional[date] = None,
+        end: Optional[date] = None,
+        page: int = 1,
+        page_size: int = 100,
+        adjustment_type: str = "NONE",
+    ) -> Dict[str, Any]:
+        with self.get_conn() as conn:
+            cursor = conn.cursor()
+
+            count_query = """
+                SELECT COUNT(*) as total
+                FROM daily_bars d
+                JOIN securities s ON d.security_id = s.id
+                WHERE s.code = ? AND d.adjustment_type = ?
+            """
+            count_params = [code, adjustment_type]
+
+            if start:
+                count_query += " AND d.trade_date >= ?"
+                count_params.append(start.isoformat())
+
+            if end:
+                count_query += " AND d.trade_date <= ?"
+                count_params.append(end.isoformat())
+
+            cursor.execute(count_query, count_params)
+            total = cursor.fetchone()["total"]
+
+            offset = (page - 1) * page_size
+            data_query = """
+                SELECT d.*, s.code as security_code
+                FROM daily_bars d
+                JOIN securities s ON d.security_id = s.id
+                WHERE s.code = ? AND d.adjustment_type = ?
+            """
+            data_params = [code, adjustment_type]
+
+            if start:
+                data_query += " AND d.trade_date >= ?"
+                data_params.append(start.isoformat())
+
+            if end:
+                data_query += " AND d.trade_date <= ?"
+                data_params.append(end.isoformat())
+
+            data_query += " ORDER BY d.trade_date LIMIT ? OFFSET ?"
+            data_params.extend([page_size, offset])
+
+            cursor.execute(data_query, data_params)
+
+            bars = []
+            for row in cursor.fetchall():
+                bars.append(
+                    DayBar(
+                        code=row["security_code"],
+                        date=datetime.strptime(row["trade_date"], "%Y-%m-%d").date(),
+                        open=row["open"],
+                        high=row["high"],
+                        low=row["low"],
+                        close=row["close"],
+                        volume=row["volume"],
+                        amount=row["amount"],
+                        prev_close=row["prev_close"],
+                    )
+                )
+
+            total_pages = (total + page_size - 1) // page_size
+
+            return {
+                "bars": bars,
+                "pagination": {
+                    "page": page,
+                    "page_size": page_size,
+                    "total": total,
+                    "total_pages": total_pages,
+                    "has_next": page < total_pages,
+                    "has_prev": page > 1,
+                }
+            }
 
     def save_minute_bars(
         self, code: str, bars: List[MinuteBar]
@@ -476,7 +614,7 @@ class Database:
                 quote_time=datetime.fromisoformat(row["quote_time"]) if row["quote_time"] else None,
             )
 
-    def save_xdxr_info(self, code: str, xdxr_list: List[XdxrInfo]) -> int:
+    def save_xdxr_info(self, code: str, xdxr_list: List[XdxrInfo], source: str = "network") -> int:
         if not xdxr_list:
             return 0
 
@@ -510,8 +648,17 @@ class Database:
                 )
                 count += 1
 
+            cursor.execute(
+                """
+                INSERT OR REPLACE INTO xdxr_cache_meta
+                (security_id, source, last_updated, record_count)
+                VALUES (?, ?, CURRENT_TIMESTAMP, ?)
+            """,
+                (security_id, source, count),
+            )
+
             conn.commit()
-            logger.info(f"保存 {code} {count} 条除权除息数据")
+            logger.info(f"保存 {code} {count} 条除权除息数据 (source={source})")
             return count
 
     def get_xdxr_info(self, code: str) -> List[XdxrInfo]:
@@ -548,6 +695,169 @@ class Database:
                 )
 
             return xdxr_list
+
+    def get_xdxr_cache_meta(self, code: str) -> Optional[Dict[str, Any]]:
+        with self.get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT m.*, s.code
+                FROM xdxr_cache_meta m
+                JOIN securities s ON m.security_id = s.id
+                WHERE s.code = ?
+            """,
+                (code,),
+            )
+            row = cursor.fetchone()
+
+            if not row:
+                return None
+
+            return {
+                "code": row["code"],
+                "source": row["source"],
+                "last_updated": row["last_updated"],
+                "record_count": row["record_count"],
+            }
+
+    def validate_daily_bars(self, code: str) -> Dict[str, Any]:
+        bars = self.get_daily_bars(code)
+
+        if not bars:
+            return {
+                "code": code,
+                "status": "empty",
+                "total_bars": 0,
+                "errors": [],
+            }
+
+        errors = []
+        warnings = []
+
+        for i, bar in enumerate(bars):
+            if bar.high < bar.low:
+                errors.append(f"第{i+1}条: 高价({bar.high}) < 低价({bar.low})")
+            if bar.high < bar.close:
+                warnings.append(f"第{i+1}条: 高价({bar.high}) < 收盘价({bar.close})")
+            if bar.high < bar.open:
+                warnings.append(f"第{i+1}条: 高价({bar.high}) < 开盘价({bar.open})")
+            if bar.low > bar.close:
+                warnings.append(f"第{i+1}条: 低价({bar.low}) > 收盘价({bar.close})")
+            if bar.low > bar.open:
+                warnings.append(f"第{i+1}条: 低价({bar.low}) > 开盘价({bar.open})")
+
+            if i > 0:
+                prev_bar = bars[i - 1]
+                if bar.prev_close != prev_bar.close:
+                    warnings.append(f"第{i+1}条: prev_close({bar.prev_close}) != 前日收盘({prev_bar.close})")
+
+        status = "valid" if not errors else "invalid"
+        if not errors and warnings:
+            status = "warning"
+
+        return {
+            "code": code,
+            "status": status,
+            "total_bars": len(bars),
+            "error_count": len(errors),
+            "warning_count": len(warnings),
+            "errors": errors[:10],
+            "warnings": warnings[:10],
+        }
+
+    def log_validation(
+        self, code: str, validation_type: str, status: str, details: Optional[str] = None
+    ) -> None:
+        security_id = self.get_or_create_security(code)
+
+        with self.get_conn() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO data_validation_log
+                (security_id, validation_type, status, details)
+                VALUES (?, ?, ?, ?)
+            """,
+                (security_id, validation_type, status, details),
+            )
+            conn.commit()
+
+    def get_validation_history(
+        self, code: Optional[str] = None, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        with self.get_conn() as conn:
+            cursor = conn.cursor()
+
+            if code:
+                cursor.execute(
+                    """
+                    SELECT v.*, s.code
+                    FROM data_validation_log v
+                    JOIN securities s ON v.security_id = s.id
+                    WHERE s.code = ?
+                    ORDER BY v.validated_at DESC
+                    LIMIT ?
+                """,
+                    (code, limit),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT v.*, s.code
+                    FROM data_validation_log v
+                    JOIN securities s ON v.security_id = s.id
+                    ORDER BY v.validated_at DESC
+                    LIMIT ?
+                """,
+                    (limit,),
+                )
+
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    "code": row["code"],
+                    "validation_type": row["validation_type"],
+                    "status": row["status"],
+                    "details": row["details"],
+                    "validated_at": row["validated_at"],
+                })
+
+            return results
+
+    def get_data_summary(self) -> Dict[str, Any]:
+        with self.get_conn() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute("SELECT COUNT(*) as count FROM securities")
+            securities_count = cursor.fetchone()["count"]
+
+            cursor.execute("SELECT COUNT(*) as count FROM daily_bars WHERE adjustment_type = 'NONE'")
+            daily_bars_count = cursor.fetchone()["count"]
+
+            cursor.execute("SELECT COUNT(*) as count FROM daily_bars WHERE adjustment_type = 'FORWARD'")
+            forward_adjusted_count = cursor.fetchone()["count"]
+
+            cursor.execute("SELECT COUNT(*) as count FROM daily_bars WHERE adjustment_type = 'BACKWARD'")
+            backward_adjusted_count = cursor.fetchone()["count"]
+
+            cursor.execute("SELECT COUNT(*) as count FROM minute_bars")
+            minute_bars_count = cursor.fetchone()["count"]
+
+            cursor.execute("SELECT COUNT(*) as count FROM xdxr_info")
+            xdxr_count = cursor.fetchone()["count"]
+
+            cursor.execute("SELECT COUNT(DISTINCT security_id) as count FROM xdxr_cache_meta")
+            xdxr_securities_count = cursor.fetchone()["count"]
+
+            return {
+                "securities": securities_count,
+                "daily_bars": daily_bars_count,
+                "forward_adjusted_bars": forward_adjusted_count,
+                "backward_adjusted_bars": backward_adjusted_count,
+                "minute_bars": minute_bars_count,
+                "xdxr_records": xdxr_count,
+                "xdxr_securities": xdxr_securities_count,
+            }
 
     def close(self) -> None:
         logger.info("数据库连接已关闭")
