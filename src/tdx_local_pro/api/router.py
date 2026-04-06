@@ -1,4 +1,5 @@
-from fastapi import FastAPI, HTTPException, Query, Path
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException, Query, Path, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional, List
 from datetime import date
@@ -25,10 +26,42 @@ from ..storage.database import Database
 from ..network.client import NetworkClient
 from ..core.config import get_config
 
+
+class AppResources:
+    """应用级资源管理器 - 替代全局变量"""
+    db: Optional[Database] = None
+    day_reader: Optional[DayFileReader] = None
+    minute_reader: Optional[MinuteFileReader] = None
+    network_client: Optional[NetworkClient] = None
+    config = None
+
+
+resources = AppResources()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期管理 - 初始化和清理资源"""
+    config = get_config()
+    resources.config = config
+    resources.db = Database(config.database_path)
+    resources.day_reader = DayFileReader(config.tdx_path)
+    resources.minute_reader = MinuteFileReader(config.tdx_path)
+    resources.network_client = NetworkClient(
+        hq_hosts=config.hq_hosts,
+        exhq_hosts=config.exhq_hosts,
+        timeout=config.network_timeout,
+    )
+    app.state.resources = resources
+    yield
+    # 清理资源 (如果需要)
+
+
 app = FastAPI(
     title="tdx_local_pro",
     description="通达信本地数据提取工具 - 支持A股日线/分钟数据读取及全产品网络行情",
     version="1.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -38,12 +71,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-_db: Optional[Database] = None
-_local_day_reader: Optional[DayFileReader] = None
-_local_minute_reader: Optional[MinuteFileReader] = None
-_network_client: Optional[NetworkClient] = None
-_config = get_config()
 
 
 class AdjustmentTypeEnum(str, Enum):
@@ -58,50 +85,23 @@ class DataSourceEnum(str, Enum):
     NETWORK = "network"
 
 
-def get_db() -> Database:
-    global _db
-    if _db is None:
-        _db = Database(_config.database_path)
-    return _db
-
-
-def get_day_reader() -> DayFileReader:
-    global _local_day_reader
-    if _local_day_reader is None:
-        _local_day_reader = DayFileReader(_config.tdx_path)
-    return _local_day_reader
-
-
-def get_minute_reader() -> MinuteFileReader:
-    global _local_minute_reader
-    if _local_minute_reader is None:
-        _local_minute_reader = MinuteFileReader(_config.tdx_path)
-    return _local_minute_reader
-
-
-def get_network_client() -> NetworkClient:
-    global _network_client
-    if _network_client is None:
-        _network_client = NetworkClient(
-            hq_hosts=_config.hq_hosts,
-            exhq_hosts=_config.exhq_hosts,
-            timeout=_config.network_timeout,
-        )
-    return _network_client
+def get_resources(request: Request) -> AppResources:
+    """依赖注入: 获取应用资源"""
+    return request.app.state.resources
 
 
 @app.get("/api/v1/health", response_model=HealthResponse)
-async def health_check():
+async def health_check(resources: AppResources = Depends(get_resources)):
     return HealthResponse(
         version="1.1.0",
-        tdx_path=_config.tdx_path,
-        database_path=_config.database_path,
+        tdx_path=resources.config.tdx_path,
+        database_path=resources.config.database_path,
     )
 
 
 @app.get("/api/v1/network/health")
-async def network_health_check():
-    client = get_network_client()
+async def network_health_check(resources: AppResources = Depends(get_resources)):
+    client = resources.network_client
     health = client.health_check()
     connected_hosts = client.get_connected_host()
 
@@ -119,9 +119,9 @@ async def network_health_check():
 async def list_securities(
     market: Optional[str] = Query(None, description="市场过滤 (SH/SZ)"),
     product_type: Optional[str] = Query(None, description="产品类型过滤"),
+    resources: AppResources = Depends(get_resources),
 ):
-    db = get_db()
-    securities = db.list_securities(market=market, product_type=product_type)
+    securities = resources.db.list_securities(market=market, product_type=product_type)
 
     return SecurityListResponse(
         securities=[SecurityInfo(**s.to_dict()) for s in securities],
@@ -130,9 +130,11 @@ async def list_securities(
 
 
 @app.get("/api/v1/securities/{code}", response_model=SecurityInfo)
-async def get_security(code: str = Path(..., description="证券代码")):
-    db = get_db()
-    security = db.get_security(code)
+async def get_security(
+    code: str = Path(..., description="证券代码"),
+    resources: AppResources = Depends(get_resources),
+):
+    security = resources.db.get_security(code)
 
     if not security:
         raise HTTPException(status_code=404, detail=f"证券 {code} 不存在")
@@ -147,49 +149,41 @@ async def get_daily_bars(
     end: Optional[date] = Query(None, description="结束日期"),
     source: DataSourceEnum = Query("auto", description="数据源: auto/local/network"),
     adjustment: AdjustmentTypeEnum = Query("NONE", description="复权类型: NONE/FORWARD/BACKWARD"),
+    resources: AppResources = Depends(get_resources),
 ):
     adj_type = AdjustmentType(adjustment.value)
 
     if source == DataSourceEnum.LOCAL:
-        reader = get_day_reader()
-        bars = reader.read_range(code, start, end)
+        bars = resources.day_reader.read_range(code, start, end)
         source_type = "local"
     elif source == DataSourceEnum.NETWORK:
-        db = get_db()
-        bars = db.get_daily_bars(code, start, end, adjustment_type=adjustment.value)
+        bars = resources.db.get_daily_bars(code, start, end, adjustment_type=adjustment.value)
         if not bars:
-            network = get_network_client()
-            bars = network.get_daily_bars(code)
+            bars = resources.network_client.get_daily_bars(code)
         source_type = "network"
     else:
-        reader = get_day_reader()
-        bars = reader.read_range(code, start, end)
+        bars = resources.day_reader.read_range(code, start, end)
 
         if not bars:
-            db = get_db()
-            bars = db.get_daily_bars(code, start, end, adjustment_type=adjustment.value)
+            bars = resources.db.get_daily_bars(code, start, end, adjustment_type=adjustment.value)
 
         if not bars:
-            network = get_network_client()
-            bars = network.get_daily_bars(code)
+            bars = resources.network_client.get_daily_bars(code)
             source_type = "network"
         else:
             source_type = "local"
 
     if adj_type != AdjustmentType.NONE:
-        db = get_db()
-        xdxr_list = db.get_xdxr_info(code)
+        xdxr_list = resources.db.get_xdxr_info(code)
         if xdxr_list:
             bars = adjust_daily_bars(bars, xdxr_list, adj_type)
         else:
-            network = get_network_client()
-            xdxr_list = network.get_xdxr_info(code)
+            xdxr_list = resources.network_client.get_xdxr_info(code)
             if xdxr_list:
-                db.save_xdxr_info(code, xdxr_list)
+                resources.db.save_xdxr_info(code, xdxr_list)
                 bars = adjust_daily_bars(bars, xdxr_list, adj_type)
 
-    db = get_db()
-    security = db.get_security(code)
+    security = resources.db.get_security(code)
 
     return DailyBarResponse(
         code=code,
@@ -210,9 +204,9 @@ async def get_daily_bars_paginated(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(100, ge=1, le=1000, description="每页条数"),
     adjustment: AdjustmentTypeEnum = Query("NONE", description="复权类型: NONE/FORWARD/BACKWARD"),
+    resources: AppResources = Depends(get_resources),
 ):
-    db = get_db()
-    result = db.get_daily_bars_paginated(
+    result = resources.db.get_daily_bars_paginated(
         code=code,
         start=start,
         end=end,
@@ -221,7 +215,7 @@ async def get_daily_bars_paginated(
         adjustment_type=adjustment.value,
     )
 
-    security = db.get_security(code)
+    security = resources.db.get_security(code)
 
     return {
         "code": code,
@@ -239,6 +233,7 @@ async def get_minute_bars(
     period: str = Query("1min", description="周期: 1min/5min/15min/30min/60min"),
     start: Optional[date] = Query(None, description="开始日期"),
     end: Optional[date] = Query(None, description="结束日期"),
+    resources: AppResources = Depends(get_resources),
 ):
     valid_periods = ["1min", "5min", "15min", "30min", "60min"]
     if period not in valid_periods:
@@ -247,8 +242,7 @@ async def get_minute_bars(
             detail=f"无效的周期: {period}，可选值: {valid_periods}"
         )
 
-    reader = get_minute_reader()
-    bars = reader.read_range(code, start, end, period)
+    bars = resources.minute_reader.read_range(code, start, end, period)
 
     return MinuteBarResponse(
         code=code,
@@ -260,17 +254,17 @@ async def get_minute_bars(
 
 
 @app.get("/api/v1/securities/{code}/quote", response_model=QuoteResponse)
-async def get_quote(code: str = Path(..., description="证券代码")):
-    network = get_network_client()
-    quote = network.get_quote(code)
+async def get_quote(
+    code: str = Path(..., description="证券代码"),
+    resources: AppResources = Depends(get_resources),
+):
+    quote = resources.network_client.get_quote(code)
 
     if not quote:
-        db = get_db()
-        quote = db.get_quote(code)
+        quote = resources.db.get_quote(code)
         source = "cache"
     else:
-        db = get_db()
-        db.save_quote(code, quote)
+        resources.db.save_quote(code, quote)
         source = "network"
 
     if not quote:
@@ -294,12 +288,11 @@ async def get_quote(code: str = Path(..., description="证券代码")):
 async def get_xdxr_info(
     code: str = Path(..., description="证券代码"),
     force_refresh: bool = Query(False, description="强制从网络刷新"),
+    resources: AppResources = Depends(get_resources),
 ):
-    db = get_db()
-
     if not force_refresh:
-        xdxr_list = db.get_xdxr_info(code)
-        cache_meta = db.get_xdxr_cache_meta(code)
+        xdxr_list = resources.db.get_xdxr_info(code)
+        cache_meta = resources.db.get_xdxr_cache_meta(code)
 
         if xdxr_list:
             return {
@@ -310,11 +303,10 @@ async def get_xdxr_info(
                 "cache_meta": cache_meta,
             }
 
-    network = get_network_client()
-    xdxr_list = network.get_xdxr_info(code)
+    xdxr_list = resources.network_client.get_xdxr_info(code)
 
     if xdxr_list:
-        db.save_xdxr_info(code, xdxr_list, source="network")
+        resources.db.save_xdxr_info(code, xdxr_list, source="network")
 
     if not xdxr_list:
         raise HTTPException(status_code=404, detail=f"无法获取 {code} 的除权除息数据")
@@ -329,11 +321,13 @@ async def get_xdxr_info(
 
 
 @app.get("/api/v1/securities/{code}/validate")
-async def validate_security_data(code: str = Path(..., description="证券代码")):
-    db = get_db()
-    result = db.validate_daily_bars(code)
+async def validate_security_data(
+    code: str = Path(..., description="证券代码"),
+    resources: AppResources = Depends(get_resources),
+):
+    result = resources.db.validate_daily_bars(code)
 
-    db.log_validation(
+    resources.db.log_validation(
         code=code,
         validation_type="daily_bars",
         status=result["status"],
@@ -346,17 +340,16 @@ async def validate_security_data(code: str = Path(..., description="证券代码
 @app.get("/api/v1/securities/local/codes")
 async def list_local_codes(
     market: Optional[str] = Query(None, description="市场过滤 (sh/sz)"),
+    resources: AppResources = Depends(get_resources),
 ):
-    reader = get_day_reader()
-    codes = reader.list_available_codes(market)
+    codes = resources.day_reader.list_available_codes(market)
 
     return {"codes": codes, "total": len(codes)}
 
 
 @app.get("/api/v1/database/summary")
-async def get_database_summary():
-    db = get_db()
-    summary = db.get_data_summary()
+async def get_database_summary(resources: AppResources = Depends(get_resources)):
+    summary = resources.db.get_data_summary()
 
     return {
         "securities": summary["securities"],
@@ -373,9 +366,9 @@ async def get_database_summary():
 async def get_validation_history(
     code: Optional[str] = Query(None, description="证券代码过滤"),
     limit: int = Query(100, ge=1, le=1000, description="返回条数"),
+    resources: AppResources = Depends(get_resources),
 ):
-    db = get_db()
-    history = db.get_validation_history(code=code, limit=limit)
+    history = resources.db.get_validation_history(code=code, limit=limit)
 
     return {"validations": history, "total": len(history)}
 
@@ -383,20 +376,18 @@ async def get_validation_history(
 @app.post("/api/v1/sync/import", response_model=SyncResponse)
 async def sync_import(
     codes: Optional[List[str]] = Query(None, description="指定代码，不指定则导入全部"),
+    resources: AppResources = Depends(get_resources),
 ):
-    reader = get_day_reader()
-    db = get_db()
-
     if codes:
         target_codes = codes
     else:
-        target_codes = reader.list_available_codes()
+        target_codes = resources.day_reader.list_available_codes()
 
     imported = 0
     for code in target_codes:
-        bars = reader.read(code)
+        bars = resources.day_reader.read(code)
         if bars:
-            db.save_daily_bars(code, bars)
+            resources.db.save_daily_bars(code, bars)
             imported += 1
 
     return SyncResponse(
@@ -409,9 +400,9 @@ async def sync_import(
 @app.delete("/api/v1/cache/xdxr")
 async def clear_xdxr_cache(
     code: Optional[str] = Query(None, description="指定代码，不指定则清除全部"),
+    resources: AppResources = Depends(get_resources),
 ):
-    network = get_network_client()
-    network.invalidate_xdxr_cache(code)
+    resources.network_client.invalidate_xdxr_cache(code)
 
     return {
         "message": f"除权缓存已清除: {code if code else '全部'}",

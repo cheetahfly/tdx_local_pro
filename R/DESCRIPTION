@@ -1,0 +1,35 @@
+Package: tdxR
+Title: Tidyverse Interface for Market Data Analysis
+Version: 0.1.0
+Description: Integrates R tidyverse with SQLite market data database,
+    providing tidy data operations, technical indicators, and Python interop.
+Authors@R:
+    person("Author", "Name", email = "author@example.com", role = c("aut", "cre"))
+Depends:
+    R (>= 4.2.0)
+Imports:
+    dplyr (>= 1.1.0),
+    tidyr (>= 1.3.0),
+    purrr (>= 1.0.0),
+    ggplot2 (>= 3.4.0),
+    dbplyr (>= 2.3.0),
+    DBI (>= 1.1.0),
+    RSQLite (>= 2.3.0),
+    tibble (>= 3.2.0),
+    lubridate (>= 1.9.0),
+    rlang (>= 1.1.0),
+    glue (>= 1.6.0),
+    jsonlite (>= 1.8.0),
+    slider (>= 0.9.0),
+    TTR (>= 1.7.0)
+Suggests:
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown,
+    patchwork,
+    broom
+License: MIT
+Encoding: UTF-8
+LazyData: true
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.0

@@ -170,6 +170,70 @@ class Database:
                     ON data_validation_log(security_id, validation_type)
                 """)
 
+                # 缺失的索引
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_quote_cache_updated
+                    ON quote_cache(updated_at)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_daily_date
+                    ON daily_bars(trade_date)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_daily_adjustment
+                    ON daily_bars(adjustment_type)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_minute_period
+                    ON minute_bars(period)
+                """)
+
+                # R tidyverse 模块的表
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS r_indicators (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        security_id INTEGER NOT NULL,
+                        indicator_name TEXT NOT NULL,
+                        trade_date TEXT NOT NULL,
+                        value REAL NOT NULL,
+                        params TEXT,
+                        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (security_id) REFERENCES securities(id),
+                        UNIQUE(security_id, indicator_name, trade_date, params)
+                    )
+                """)
+
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS r_analysis_results (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        security_id INTEGER,
+                        analysis_type TEXT NOT NULL,
+                        start_date TEXT NOT NULL,
+                        end_date TEXT NOT NULL,
+                        result_json TEXT NOT NULL,
+                        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (security_id) REFERENCES securities(id)
+                    )
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_r_indicators_security_date
+                    ON r_indicators(security_id, trade_date)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_r_indicators_name
+                    ON r_indicators(indicator_name)
+                """)
+
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_r_analysis_security_dates
+                    ON r_analysis_results(security_id, start_date, end_date)
+                """)
+
                 self._migrate_tables(cursor)
 
                 conn.commit()
@@ -181,6 +245,7 @@ class Database:
 
     def _migrate_tables(self, cursor: sqlite3.Cursor) -> None:
         try:
+            # 迁移 daily_bars 表
             cursor.execute("PRAGMA table_info(daily_bars)")
             columns = {row[1] for row in cursor.fetchall()}
 
@@ -188,12 +253,14 @@ class Database:
                 cursor.execute("ALTER TABLE daily_bars ADD COLUMN adjustment_type TEXT DEFAULT 'NONE'")
                 logger.info("迁移: 添加 adjustment_type 列到 daily_bars")
 
-            if "source" not in columns:
+            # 迁移 xdxr_cache_meta 表
+            cursor.execute("PRAGMA table_info(xdxr_cache_meta)")
+            meta_columns = {row[1] for row in cursor.fetchall()}
+
+            if "source" not in meta_columns:
                 cursor.execute("ALTER TABLE xdxr_cache_meta ADD COLUMN source TEXT DEFAULT 'network'")
                 logger.info("迁移: 添加 source 列到 xdxr_cache_meta")
 
-            cursor.execute("PRAGMA table_info(xdxr_cache_meta)")
-            meta_columns = {row[1] for row in cursor.fetchall()}
             if "record_count" not in meta_columns:
                 cursor.execute("ALTER TABLE xdxr_cache_meta ADD COLUMN record_count INTEGER DEFAULT 0")
                 logger.info("迁移: 添加 record_count 列到 xdxr_cache_meta")

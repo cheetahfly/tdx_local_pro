@@ -113,20 +113,22 @@ class MinuteFileReader(BaseReader):
                 )
 
                 try:
-                    date_int = row[0]
-                    year = date_int // 10000
-                    month = (date_int % 10000) // 100
-                    day = date_int % 100
+                    # 新格式: date(H) + time(H) + open(f) + high(f) + low(f) + close(f) + vol(I) + amount(I) + unknown(I)
+                    # date编码: year = num // 2048 + 2004, month = (num % 2048) // 100, day = num % 100
+                    date_num = row[0]
+                    year = date_num // 2048 + 2004
+                    month = (date_num % 2048) // 100
+                    day = date_num % 2048 % 100
                     trade_date = date(year, month, day)
                 except ValueError:
-                    logger.warning(f"无效日期: {date_int} in {file_path}")
+                    logger.warning(f"无效日期: date_num={date_num} in {file_path}")
                     continue
 
-                time_int = row[1]
-                hour = time_int // 10000
-                minute = (time_int % 10000) // 100
-                second = time_int % 100
-                trade_time = f"{hour:02d}:{minute:02d}:{second:02d}"
+                # time编码: 分钟数 (从0开始)
+                time_num = row[1]
+                hour = time_num // 60
+                minute = time_num % 60
+                trade_time = f"{hour:02d}:{minute:02d}"
 
                 bars.append(
                     MinuteBar(

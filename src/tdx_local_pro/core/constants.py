@@ -58,10 +58,17 @@ PRODUCT_TYPE_MAP = {
     "sz39": ProductType.INDEX,
 }
 
+# .day 文件格式: date(I) + open(I) + high(I) + low(I) + close(I) + amount(f) + volume(I) + prev_close(I) (均为 4 字节)
+# 注意: amount 字段在通达信文件中存储为 float32，这是该文件格式的特点
 DAILY_FILE_STRUCT = "IIIIIfII"
 DAILY_RECORD_SIZE = 32
 
-MINUTE_FILE_STRUCT = "IffffII"
+# 分钟文件格式: date(H) + time(H) + open(f) + high(f) + low(f) + close(f) + vol(I) + amount(I) + unknown(I)
+# date: uint16, 编码: year = num // 2048 + 2004, month = (num % 2048) // 100, day = num % 100
+# time: uint16, 编码: 分钟数 (从0开始)
+# open/high/low/close: float32
+# vol/amount/unknown: uint32
+MINUTE_FILE_STRUCT = "<HHffffIII"
 MINUTE_RECORD_SIZE = 32
 
 NETWORK_DEFAULT_HOSTS = {

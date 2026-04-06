@@ -1,5 +1,6 @@
 import os
 import configparser
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -8,19 +9,11 @@ from .constants import NETWORK_DEFAULT_HOSTS
 
 
 class Config:
-    _instance: Optional["Config"] = None
+    """配置管理类 - 支持从 ini 文件读取配置"""
     _config: configparser.ConfigParser
-
-    def __new__(cls, config_path: Optional[str] = None):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
-        return cls._instance
+    _config_path: str
 
     def __init__(self, config_path: Optional[str] = None):
-        if self._initialized:
-            return
-
         self._config = configparser.ConfigParser()
         self._config_path = config_path or self._find_config_file()
 
@@ -28,8 +21,6 @@ class Config:
             self._config.read(self._config_path, encoding="utf-8")
         elif config_path:
             raise ConfigError(f"配置文件不存在: {config_path}")
-
-        self._initialized = True
 
     def _find_config_file(self) -> Optional[str]:
         search_paths = [
@@ -123,11 +114,14 @@ class Config:
         return hosts
 
 
+@lru_cache(maxsize=1)
 def get_config(config_path: Optional[str] = None) -> Config:
+    """获取配置单例 - 使用 lru_cache 实现缓存"""
     return Config(config_path)
 
 
 def init_config(config_path: Optional[str] = None) -> Config:
-    config = Config(config_path)
-    Config._instance = config
+    """初始化配置 - 清除缓存并重新加载"""
+    get_config.cache_clear()
+    config = get_config(config_path)
     return config

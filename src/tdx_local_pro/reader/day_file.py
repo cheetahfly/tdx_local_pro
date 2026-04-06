@@ -91,9 +91,9 @@ class DayFileReader(BaseReader):
                         high=row[2] / 100.0,
                         low=row[3] / 100.0,
                         close=row[4] / 100.0,
-                        amount=row[5],
+                        amount=int(row[5]),  # amount 存储为 float，实际为整数
                         volume=row[6],
-                        prev_close=0.0,
+                        prev_close=0.0,  # 文件中存储的值不准确，从前一日收盘价获取
                     )
                 )
 
@@ -101,8 +101,9 @@ class DayFileReader(BaseReader):
             logger.error(f"解析文件失败 {file_path}: {e}")
             raise FileNotFoundError(f"无法读取文件: {file_path}")
 
+        # 修正 prev_close：从文件读取的值不准确，使用前一行的收盘价
         for i in range(1, len(bars)):
-            bars[i].prev_close = bars[i-1].close
+            bars[i].prev_close = bars[i - 1].close
 
         return bars
 
