@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from src.tdx_local_pro.core.config import init_config
-from src.tdx_local_pro.reader.models import DayBar, MinuteBar, Quote, Security, XdxrInfo, AdjustmentType, ProductType
+from src.tdx_local_pro.reader.models import DayBar, Security, XdxrInfo, ProductType
 
 
 @pytest.fixture(scope="session")

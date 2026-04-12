@@ -1,11 +1,10 @@
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, date
-from pathlib import Path
-from typing import List, Optional, Iterator, Generator, Dict, Any
+from typing import List, Optional, Generator, Dict, Any
 import logging
 
-from ..reader.models import DayBar, MinuteBar, Quote, Security, ProductType, XdxrInfo, AdjustmentType
+from ..reader.models import DayBar, MinuteBar, Quote, Security, ProductType, XdxrInfo
 from ..core.exceptions import DatabaseError
 
 logger = logging.getLogger(__name__)

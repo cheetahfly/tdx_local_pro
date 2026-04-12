@@ -1,13 +1,13 @@
 import struct
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
-from typing import List, Optional, Iterator, Dict
+from typing import List, Optional, Iterator
 import logging
 
 from .base import BaseReader
 from .models import MinuteBar
 from ..core.constants import MINUTE_FILE_STRUCT, MINUTE_RECORD_SIZE
-from ..core.exceptions import FileNotFoundError
+from ..core.exceptions import DataSourceError
 
 logger = logging.getLogger(__name__)
 
@@ -145,9 +145,9 @@ class MinuteFileReader(BaseReader):
                     )
                 )
 
-        except Exception as e:
+        except (OSError, struct.error) as e:
             logger.error(f"解析文件失败 {file_path}: {e}")
-            raise FileNotFoundError(f"无法读取文件: {file_path}")
+            raise DataSourceError(f"无法读取文件: {file_path}") from e
 
         return bars
 

@@ -1,12 +1,12 @@
 import logging
 import time
 from typing import List, Optional, Dict, Any, Callable
-from datetime import datetime, date
+from datetime import datetime
 from functools import wraps
 from threading import Lock
 
 from ..reader.models import Quote, DayBar, XdxrInfo
-from ..core.constants import MARKET_SH_CODES, MARKET_SZ_CODES, NETWORK_DEFAULT_HOSTS
+from ..core.constants import NETWORK_DEFAULT_HOSTS
 from ..core.exceptions import NetworkError
 
 logger = logging.getLogger(__name__)
@@ -429,14 +429,14 @@ class NetworkClient:
         }
 
         try:
-            client = self._get_hq_client()
+            self._get_hq_client()
             result["hq_connected"] = True
             result["hq_host"] = self._connected_hosts.get('hq')
         except Exception:
             pass
 
         try:
-            client = self._get_exhq_client()
+            self._get_exhq_client()
             result["exhq_connected"] = True
             result["exhq_host"] = self._connected_hosts.get('exhq')
         except Exception:

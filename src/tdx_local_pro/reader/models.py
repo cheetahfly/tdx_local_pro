@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Optional, List
 from enum import Enum
@@ -19,7 +19,7 @@ class AdjustmentType(str, Enum):
     BACKWARD = "BACKWARD"
 
 
-@dataclass
+@dataclass(frozen=True)
 class DayBar:
     code: str
     date: date
@@ -46,7 +46,7 @@ class DayBar:
         }
 
 
-@dataclass
+@dataclass(frozen=True)
 class MinuteBar:
     code: str
     date: date
@@ -73,7 +73,7 @@ class MinuteBar:
         }
 
 
-@dataclass
+@dataclass(frozen=True)
 class Quote:
     code: str
     market: int
@@ -109,7 +109,7 @@ class Quote:
         }
 
 
-@dataclass
+@dataclass(frozen=True)
 class Security:
     code: str
     name: Optional[str] = None
@@ -127,7 +127,7 @@ class Security:
         }
 
 
-@dataclass
+@dataclass(frozen=True)
 class XdxrInfo:
     code: str
     market: int
@@ -144,13 +144,13 @@ class XdxrInfo:
 
     def __post_init__(self):
         if isinstance(self.date, int) and self.date > 19000000:
-            self.date = datetime.strptime(str(self.date)[:8], "%Y%m%d").date()
+            object.__setattr__(self, 'date', datetime.strptime(str(self.date)[:8], "%Y%m%d").date())
         elif isinstance(self.date, str):
             try:
                 if len(self.date) == 8:
-                    self.date = datetime.strptime(self.date[:8], "%Y%m%d").date()
+                    object.__setattr__(self, 'date', datetime.strptime(self.date[:8], "%Y%m%d").date())
                 else:
-                    self.date = datetime.strptime(self.date[:10], "%Y-%m-%d").date()
+                    object.__setattr__(self, 'date', datetime.strptime(self.date[:10], "%Y-%m-%d").date())
             except ValueError:
                 pass
 
@@ -192,7 +192,7 @@ class XdxrInfo:
         }
 
 
-@dataclass
+@dataclass(frozen=True)
 class AdjustmentFactor:
     code: str
     date: date

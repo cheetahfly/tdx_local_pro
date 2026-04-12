@@ -35,8 +35,7 @@ except ImportError:
 try:
     import rpy2.robjects as ro
     from rpy2.robjects import pandas2ri
-    from rpy2.robjects.packages import importr
-    from rpy2.robjects.vectors import StrVector, DateVector, FloatVector, NULL
+    from rpy2.robjects.vectors import StrVector, DateVector, NULL
     HAS_RPY2 = True
 except ImportError:
     HAS_RPY2 = False
@@ -391,7 +390,7 @@ class TdxRInterface:
         """Destructor to ensure cleanup."""
         try:
             self.close()
-        except:
+        except Exception:
             pass
 
 
@@ -431,8 +430,8 @@ def main():
 
             # Summary stats
             print("\n4. Calculating summary statistics...")
-            stats = r.summarize_stats(df)
-            print(f"   Summary statistics computed")
+            r.summarize_stats(df)
+            print("   Summary statistics computed")
 
             # Export to JSON
             print("\n5. Exporting to JSON...")

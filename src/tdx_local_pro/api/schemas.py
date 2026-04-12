@@ -1,6 +1,5 @@
-from datetime import date, datetime
 from typing import Optional, List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class SecurityInfo(BaseModel):

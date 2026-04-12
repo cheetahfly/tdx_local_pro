@@ -7,7 +7,7 @@ import logging
 from .base import BaseReader
 from .models import DayBar
 from ..core.constants import DAILY_FILE_STRUCT, DAILY_RECORD_SIZE
-from ..core.exceptions import FileNotFoundError
+from ..core.exceptions import DataSourceError
 
 logger = logging.getLogger(__name__)
 
@@ -97,15 +97,29 @@ class DayFileReader(BaseReader):
                     )
                 )
 
-        except Exception as e:
+        except (OSError, struct.error) as e:
             logger.error(f"解析文件失败 {file_path}: {e}")
-            raise FileNotFoundError(f"无法读取文件: {file_path}")
+            raise DataSourceError(f"无法读取文件: {file_path}") from e
 
         # 修正 prev_close：从文件读取的值不准确，使用前一行的收盘价
-        for i in range(1, len(bars)):
-            bars[i].prev_close = bars[i - 1].close
+        # 使用不可变模式：创建新的 DayBar 列表而不是修改现有对象
+        adjusted_bars = [
+            DayBar(
+                code=bar.code,
+                date=bar.date,
+                open=bar.open,
+                high=bar.high,
+                low=bar.low,
+                close=bar.close,
+                volume=bar.volume,
+                amount=bar.amount,
+                prev_close=bars[i - 1].close if i > 0 else bar.prev_close,
+                adjustment_type=bar.adjustment_type,
+            )
+            for i, bar in enumerate(bars)
+        ]
 
-        return bars
+        return adjusted_bars
 
     def get_latest_date(self, code: str) -> Optional[date]:
         bars = self.read(code)

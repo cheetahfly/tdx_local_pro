@@ -128,7 +128,6 @@ def query(code, start, end, db):
 def serve(host, port, reload):
     try:
         import uvicorn
-        from .api.router import app
 
         click.echo(f"启动 API 服务: http://{host}:{port}")
         click.echo(f"API 文档: http://{host}:{port}/docs")

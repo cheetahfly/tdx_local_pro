@@ -13,7 +13,6 @@ from .schemas import (
     MinuteBarResponse,
     MinuteBarInfo,
     QuoteResponse,
-    QuoteInfo,
     HealthResponse,
     SyncResponse,
     XdxrInfoSchema,

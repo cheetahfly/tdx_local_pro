@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from typing import List, Dict
 import logging
 
@@ -102,10 +102,6 @@ def get_adjustment_factors(
         for adj_type in [AdjustmentType.FORWARD, AdjustmentType.BACKWARD]:
             factor = calculator.get_adjustment_factor(current, adj_type)
             result[(current, adj_type)] = factor
-        current = date(current.year, current.month, current.day + 1) if current.day < 28 else date(
-            current.year + (1 if current.month == 12 else 0),
-            (current.month % 12) + 1,
-            1
-        )
+        current = current + timedelta(days=1)
 
     return result

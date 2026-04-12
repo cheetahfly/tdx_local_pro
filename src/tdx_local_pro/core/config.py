@@ -1,8 +1,7 @@
-import os
 import configparser
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Any
 
 from .exceptions import ConfigError
 from .constants import NETWORK_DEFAULT_HOSTS
